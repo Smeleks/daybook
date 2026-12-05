@@ -6,4 +6,5 @@
 window.DAYBOOK_CONFIG = {
   supabaseUrl: '',      // e.g. 'https://abcdefghijklmnop.supabase.co'
   supabaseAnonKey: '',  // the "publishable" key (sb_publishable_…) or the legacy "anon" key (eyJ…)
+  // loginDomain: 'example.net',  // only if Supabase refuses sign-in addresses (see SETUP.md)
 };

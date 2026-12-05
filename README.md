@@ -20,7 +20,7 @@ It's a plain web page with no build step. It works entirely in your browser, and
 - **Keys:** press `N` for a new reminder or note, and `Esc` to close panels
 - Soft, card-based design on a pastel gradient. It follows your system's light/dark mode, and on phones it has a floating bottom bar (add it to the Home Screen from Safari).
 - **Export / Import:** download a JSON backup and restore it on any device
-- **Sync & Apple Calendar (optional):** sign in with an email code to keep every device in step, and subscribe to your plan in Apple Calendar. See **[SETUP.md](SETUP.md)**.
+- **Sync & Apple Calendar (optional):** sign in with a username and PIN to keep every device in step (with a "don't remember this device" option for work computers), and subscribe to your plan in Apple Calendar. See **[SETUP.md](SETUP.md)**.
 
 ## Put it online for free with GitHub Pages
 1. Create a GitHub account if you don't have one, then click **New repository**. Name it `daybook` and make it **Public**. Free Pages hosting needs a public repo.
