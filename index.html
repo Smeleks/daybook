@@ -170,6 +170,9 @@ svg{display:block}
 .sheet .sh{font-size:12px;font-weight:700;color:var(--secondary);text-align:left;margin:4px 2px 6px}
 .sheet .err{color:#ff3b30;font-size:13px;margin:-6px 0 12px}
 .sheet .ok{color:#34c759}
+.sheet .remember{display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:500;margin:-2px 0 6px;cursor:pointer}
+.sheet .remember input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.sheet p.hint{font-size:12px;margin:0 0 14px}
 .syncdot{width:7px;height:7px;border-radius:50%;background:var(--secondary);display:inline-block;vertical-align:1px;margin-right:2px}
 .syncdot:not(.ok):not(.syncing):not(.error){display:none}
 .syncdot.ok{background:#34c759}.syncdot.syncing{background:#ff9500;animation:blink 1s infinite}.syncdot.error{background:#ff3b30}
@@ -492,6 +495,19 @@ $('#sicon').innerHTML = ICON.search;
 
 /* ================= State ================= */
 const KEY = 'daybook.v1';
+// On a shared computer ("Don't remember this device"), everything lives in sessionStorage,
+// which the browser clears when the tab is closed. Otherwise it lives in localStorage.
+const REMEMBER_KEY = 'daybook.remember';
+const DB = () => localStorage.getItem(REMEMBER_KEY) === '0' ? sessionStorage : localStorage;
+function setRemember(on){
+  const from = DB();
+  if (on) localStorage.removeItem(REMEMBER_KEY); else localStorage.setItem(REMEMBER_KEY, '0');
+  const to = DB();
+  if (from === to) return;
+  for (const k of Object.keys(from)) if (k !== REMEMBER_KEY && (k.startsWith('daybook.') || k.startsWith('sb-'))){
+    to.setItem(k, from.getItem(k)); from.removeItem(k);
+  }
+}
 const COLORS = ['#ff3b30','#ff9500','#ffcc00','#34c759','#5ac8fa','#007aff','#5856d6','#af52de','#ff2d55','#a2845e','#8e8e93','#30b0c7'];
 const SMART = [
   {id:'today', name:'Today', color:'#007aff', icon:ICON.cal},
@@ -529,10 +545,10 @@ function cleanupSamples(s){
   s.cleaned1 = true;
   return s;
 }
-function load(){ try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.tasks)) return cleanupSamples(s); } catch(e){} return seed(); }
+function load(){ try { const s = JSON.parse(DB().getItem(KEY)); if (s && Array.isArray(s.tasks)) return cleanupSamples(s); } catch(e){} return seed(); }
 let S = load();
-localStorage.setItem(KEY, JSON.stringify(S));
-const save = () => { localStorage.setItem(KEY, JSON.stringify(S)); schedulePush(); };
+DB().setItem(KEY, JSON.stringify(S));
+const save = () => { DB().setItem(KEY, JSON.stringify(S)); schedulePush(); };
 
 let mpane = 'side', query = '', inspId = null, editingNew = null, lastDefaults = {};
 const recentlyDone = new Set();
@@ -1290,11 +1306,20 @@ const CFG = window.DAYBOOK_CONFIG || {};
 const SYNC_KEY = 'daybook.sync';
 const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 const sync = {client:null, user:null, status:'off', error:'', meta:loadMeta(), timer:null, pushing:false, again:false,
-              channel:null, deferred:[], lastOk:0, otpEmail:''};
+              channel:null, deferred:[], lastOk:0, newAccount:false};
 const KINDS = {list:'lists', task:'tasks', note:'notes'};
+// Sign-in is a username and a PIN. Supabase needs an email and a password behind the scenes,
+// so they are made from those: no email is ever sent (turn "Confirm email" off, see SETUP.md).
+const LOGIN_DOMAIN = CFG.loginDomain || 'daybook.invalid';
+const cleanName = u => u.trim().toLowerCase();
+const nameOk = u => /^[a-z0-9][a-z0-9._-]{2,29}$/.test(u);
+const pinOk = p => /^\d{4,8}$/.test(p);
+const loginEmail = u => `${u}@${LOGIN_DOMAIN}`;
+const loginPassword = (u, p) => `${p}:${u}:daybook`;   // Supabase wants 6+ characters; a PIN alone is shorter
+const userName = u => u?.user_metadata?.username || (u?.email || '').split('@')[0];
 const syncConfigured = () => !!(CFG.supabaseUrl && CFG.supabaseAnonKey);
-function loadMeta(){ try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || null; } catch { return null; } }
-function saveMeta(){ localStorage.setItem(SYNC_KEY, JSON.stringify(sync.meta)); }
+function loadMeta(){ try { return JSON.parse(DB().getItem(SYNC_KEY)) || null; } catch { return null; } }
+function saveMeta(){ DB().setItem(SYNC_KEY, JSON.stringify(sync.meta)); }
 const sig = it => { const {_u, ...rest} = it; return JSON.stringify(rest); };
 function allItems(){
   const m = new Map();
@@ -1318,7 +1343,8 @@ async function initSync(){
   if (!syncConfigured()) return;
   try {
     const { createClient } = await import(SUPABASE_JS);
-    sync.client = createClient(CFG.supabaseUrl.replace(/\/+$/, ''), CFG.supabaseAnonKey);
+    sync.client = createClient(CFG.supabaseUrl.replace(/\/+$/, ''), CFG.supabaseAnonKey, {auth:{
+      storage:{getItem:k => DB().getItem(k), setItem:(k, v) => DB().setItem(k, v), removeItem:k => DB().removeItem(k)}}});
   } catch (e) { setStatus('error', 'Could not load sync. Check your connection.'); return; }
   // Don't call Supabase from inside this callback (it can deadlock), so start sync on the next tick.
   sync.client.auth.onAuthStateChange((_ev, session) => {
@@ -1347,7 +1373,7 @@ async function startSync(){
 }
 function stopSync(){
   sync.channel?.unsubscribe(); sync.channel = null;
-  sync.meta = null; sync.feed = null; localStorage.removeItem(SYNC_KEY);
+  sync.meta = null; sync.feed = null; DB().removeItem(SYNC_KEY);
   setStatus('off');
 }
 
@@ -1408,7 +1434,7 @@ async function pushNow(){
     rows.push({user_id:sync.user.id, id, kind:m.snap[id][0], data:{}, updated_at:now, deleted:true}); done.push([id, null]);
   }
   if (!rows.length){ setStatus('ok'); return; }
-  localStorage.setItem(KEY, JSON.stringify(S));          // keep the new edit times
+  DB().setItem(KEY, JSON.stringify(S));          // keep the new edit times
   sync.pushing = true; setStatus('syncing');
   try {
     for (let i = 0; i < rows.length; i += 500){
@@ -1458,7 +1484,7 @@ function applyRemote(rows, force = false){
   saveMeta();
   if (!changed) return;
   if (!S.lists.length) S.lists.push({id:uid(), name:'Bethel', color:'#ff9500'});
-  localStorage.setItem(KEY, JSON.stringify(S));
+  DB().setItem(KEY, JSON.stringify(S));
   if (S.lists.length && S.tasks.some(t => !L(t.listId))) schedulePush();
   render(); if (inspId) renderInsp();
 }
@@ -1501,23 +1527,23 @@ async function accountModal(refresh){
   } else if (!sync.client){
     body = `<h3>Sync &amp; Apple Calendar</h3><p>${esc(sync.error || 'Connecting…')}</p><div class="stack"><button class="bigbtn" data-a="close">Close</button></div>`;
   } else if (!sync.user){
-    body = sync.otpEmail ? `
-      <h3>Enter your code</h3>
-      <p>We emailed a 6-digit code to <b>${esc(sync.otpEmail)}</b>.</p>
-      <input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456">
+    const remembered = DB() === localStorage;
+    body = `
+      <h3>${sync.newAccount ? 'Create your account' : 'Sign in to Daybook'}</h3>
+      <p>${sync.newAccount ? 'Pick a username and a PIN of 4 to 8 digits. Write the PIN down: it can\u2019t be recovered by email.'
+                           : 'Enter your username and PIN to see your reminders, notes and plan on this device.'}</p>
+      <input id="uname" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Username" value="${esc(sync.lastName || '')}">
+      <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="${sync.newAccount ? 'new-password' : 'current-password'}" placeholder="PIN">
+      <label class="remember"><input type="checkbox" id="remember" ${remembered ? 'checked' : ''}><span>Remember this device</span></label>
+      <p class="hint">Untick on a work or shared computer: Daybook forgets you and your data when you close the tab.</p>
       ${sync.error ? `<div class="err">${esc(sync.error)}</div>` : ''}
-      <div class="stack"><button class="bigbtn primary" data-a="verify">Sign In</button>
-      <button class="bigbtn" data-a="restart">Use a different email</button></div>` : `
-      <h3>Sync your Daybook</h3>
-      <p>Sign in with your email to keep reminders and notes the same on your phone and computer, and to show your plan in Apple Calendar.</p>
-      <input id="email" type="email" autocomplete="email" placeholder="you@example.com">
-      ${sync.error ? `<div class="err">${esc(sync.error)}</div>` : ''}
-      <div class="stack"><button class="bigbtn primary" data-a="send">Email Me a Code</button>
+      <div class="stack"><button class="bigbtn primary" data-a="${sync.newAccount ? 'create' : 'login'}">${sync.newAccount ? 'Create Account' : 'Sign In'}</button>
+      <button class="bigbtn" data-a="mode">${sync.newAccount ? 'I already have an account' : 'Create an account'}</button>
       <button class="bigbtn" data-a="close">Not Now</button></div>`;
   } else {
     const when = sync.lastOk ? new Date(sync.lastOk).toLocaleTimeString(undefined, {hour:'numeric', minute:'2-digit'}) : '';
     body = `<h3>Sync &amp; Apple Calendar</h3>
-      <div class="who">${esc(sync.user.email || '')}</div>
+      <div class="who">${esc(userName(sync.user))}</div>
       <p>${sync.status === 'ok' ? `<span class="ok">●</span> Synced${when ? ' at ' + when : ''}` : sync.status === 'syncing' ? 'Syncing…' :
           sync.status === 'offline' ? 'Offline: changes will sync when you reconnect.' : esc(sync.error || 'Not synced yet')}</p>
       <div class="stack"><button class="bigbtn" data-a="now">Sync Now</button></div>
@@ -1529,7 +1555,7 @@ async function accountModal(refresh){
   }
   m.innerHTML = `<div class="sheet"><div class="lpreview" style="background:#007aff">${ICON.cloud}</div>${body}</div>`;
   m.classList.add('on');
-  setTimeout(() => (m.querySelector('#otp') || m.querySelector('#email'))?.focus(), 50);
+  setTimeout(() => { const u = m.querySelector('#uname'); if (u) (u.value ? m.querySelector('#pin') : u).focus(); }, 50);
 
   if (sync.user && $('#feedbox')){
     feedToken(false).then(tok => {
@@ -1547,23 +1573,33 @@ async function accountModal(refresh){
     const b = e.target.closest('[data-a]'); if (!b) return;
     const a = b.dataset.a;
     if (a === 'close') return close();
-    if (a === 'send'){
-      const email = $('#email').value.trim();
-      if (!/^\S+@\S+\.\S+$/.test(email)){ sync.error = 'Enter a valid email address.'; return accountModal(); }
+    if (a === 'mode'){ sync.newAccount = !sync.newAccount; sync.error = ''; return accountModal(); }
+    if (a === 'login' || a === 'create'){
+      const u = cleanName($('#uname').value), pin = $('#pin').value.trim(), remember = $('#remember').checked;
+      sync.lastName = u;
+      if (!nameOk(u)){ sync.error = 'Usernames are 3–30 letters or numbers (dots, dashes and underscores are fine too).'; return accountModal(); }
+      if (!pinOk(pin)){ sync.error = 'The PIN is 4 to 8 digits.'; return accountModal(); }
+      if (a === 'create' && !confirm(`Create the account “${u}”?\n\nRemember your PIN. There is no email to reset it.`)) return;
       busy(b, true);
-      const { error } = await sync.client.auth.signInWithOtp({email, options:{emailRedirectTo:location.origin + location.pathname}});
-      sync.error = error ? error.message : ''; if (!error) sync.otpEmail = email;
+      setRemember(remember);
+      if (!remember) clearTimeout(sync.timer);
+      const cred = {email:loginEmail(u), password:loginPassword(u, pin)};
+      const { data, error } = a === 'login' ? await sync.client.auth.signInWithPassword(cred)
+        : await sync.client.auth.signUp({...cred, options:{data:{username:u}}});
+      if (error){
+        const code = error.code || '', msg = error.message || '';
+        sync.error = /invalid_credentials|Invalid login/i.test(code + msg) ? 'Wrong username or PIN.'
+          : /user_already_exists|already registered/i.test(code + msg) ? 'That username is taken. Pick another one, or sign in.'
+          : /signup_disabled|Signups not allowed/i.test(code + msg) ? 'New accounts are turned off for this Daybook.'
+          : /email_address_invalid|invalid.*email/i.test(code + msg) ? 'Supabase refused the sign-in address. Set loginDomain in config.js (see SETUP.md).'
+          : /rate|too many/i.test(code + msg) ? 'Too many tries. Wait a few minutes and try again.'
+          : msg;
+        return accountModal();
+      }
+      if (a === 'create' && !data.session){ sync.error = 'Account created, but Supabase wants an email confirmation. Turn off “Confirm email” (SETUP.md, step 3), then sign in.'; sync.newAccount = false; return accountModal(); }
+      sync.error = ''; sync.newAccount = false;
       return accountModal();
     }
-    if (a === 'verify'){
-      const token = $('#otp').value.replace(/\s/g, '');
-      busy(b, true);
-      const { error } = await sync.client.auth.verifyOtp({email:sync.otpEmail, token, type:'email'});
-      if (error){ sync.error = error.message; return accountModal(); }
-      sync.error = ''; sync.otpEmail = '';
-      return accountModal();
-    }
-    if (a === 'restart'){ sync.otpEmail = ''; sync.error = ''; return accountModal(); }
     if (a === 'now'){ busy(b, true); await pullNow(); await pushNow(); return accountModal(); }
     if (a === 'copy'){
       try { await navigator.clipboard.writeText(b.dataset.url); b.textContent = 'Copied'; }
@@ -1577,9 +1613,12 @@ async function accountModal(refresh){
       return accountModal();
     }
     if (a === 'signout'){
-      if (!confirm('Sign out on this device? Your data stays here and in your account, but stops syncing.')) return;
+      const shared = DB() === sessionStorage;
+      if (!confirm(shared ? 'Sign out? Daybook removes your data from this computer. It stays in your account.'
+                          : 'Sign out on this device? Your data stays here and in your account, but stops syncing.')) return;
       await sync.client.auth.signOut();
       close();
+      if (shared){ sessionStorage.clear(); location.reload(); }
     }
   };
   m.onkeydown = e => {
